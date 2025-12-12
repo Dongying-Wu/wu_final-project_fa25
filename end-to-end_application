@@ -1,0 +1,126 @@
+import sqlalchemy
+from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey
+from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from datetime import datetime
+from ml_scoring_service import MLScoringService
+
+# --- CONFIGURATION ---
+# Connection string for Azure SQL Database (Replace with actual credentials)
+DATABASE_URI = 'mssql+pyodbc://username:password@myserver.database.windows.net/my_db?driver=ODBC+Driver+17+for+SQL+Server'
+
+# --- ORM MODEL DEFINITIONS (SQLAlchemy) ---
+Base = declarative_base()
+
+class Customer(Base):
+    __tablename__ = 'Customer'
+    customer_id = Column(Integer, primary_key=True)
+    customer_code = Column(String(50))
+    name = Column(String(100))
+    # Relationship to Risk Assessment
+    risk_assessment = relationship("RiskAssessment", uselist=False, back_populates="customer")
+
+class RiskAssessment(Base):
+    __tablename__ = 'Risk_Assessment'
+    assessment_id = Column(Integer, primary_key=True, autoincrement=True)
+    customer_id = Column(Integer, ForeignKey('Customer.customer_id'))
+    risk_score = Column(Float)
+    risk_band = Column(String(20))
+    assessment_date = Column(DateTime, default=datetime.utcnow)
+    
+    customer = relationship("Customer", back_populates="risk_assessment")
+
+# --- MAIN WORKFLOW APPLICATION ---
+class InsuranceQuoteApp:
+    def __init__(self, db_uri):
+        self.engine = create_engine(db_uri, echo=True) # Echo=True logs SQL for debugging
+        self.Session = sessionmaker(bind=self.engine)
+        self.ml_service = MLScoringService()
+
+    def generate_quote(self, customer_id, health_features):
+        """
+        Orchestrates the end-to-end flow: 
+        Features -> ML Scoring -> DB Update -> Quote Calculation
+        """
+        session = self.Session()
+        
+        try:
+            print(f"\n--- Processing Quote for Customer ID: {customer_id} ---")
+
+            # Step 1: Call ML Service to get Risk Score
+            # (Simulating features from Feature_Observation table or User Input)
+            print("[App] Invoking ML Scoring Service...")
+            prediction = self.ml_service.predict_risk(health_features)
+            
+            risk_score = prediction['risk_score']
+            risk_band = prediction['risk_band']
+            print(f"[App] ML Result: Score={risk_score}, Band={risk_band}")
+
+            # Step 2: Database Persistence (ORM Update)
+            # Check if an assessment already exists for this customer
+            risk_record = session.query(RiskAssessment).filter_by(customer_id=customer_id).first()
+            
+            if risk_record:
+                print("[App] Updating existing risk profile in Azure SQL...")
+                risk_record.risk_score = risk_score
+                risk_record.risk_band = risk_band
+                risk_record.assessment_date = datetime.utcnow()
+            else:
+                print("[App] Creating new risk profile in Azure SQL...")
+                new_assessment = RiskAssessment(
+                    customer_id=customer_id,
+                    risk_score=risk_score,
+                    risk_band=risk_band
+                )
+                session.add(new_assessment)
+            
+            # Commit transaction to persist changes
+            session.commit()
+            print("[App] Database successfully updated.")
+
+            # Step 3: Calculate Quote based on Risk Band (Business Logic)
+            base_premium = 500.00
+            multipliers = {'Low': 1.0, 'Medium': 1.2, 'High': 1.5}
+            final_premium = base_premium * multipliers.get(risk_band, 1.5)
+
+            return {
+                "customer_id": customer_id,
+                "risk_band": risk_band,
+                "final_monthly_premium": f"${final_premium:.2f}"
+            }
+
+        except Exception as e:
+            session.rollback()
+            print(f"Error: {e}")
+        finally:
+            session.close()
+
+# --- EXECUTION ENTRY POINT ---
+if __name__ == "__main__":
+    # Simulate a run
+    # Note: For this to run, the Azure SQL DB must be accessible.
+    # We will mock the DB connection behavior if no live DB is present.
+    
+    app = InsuranceQuoteApp('sqlite:///:memory:') # Using SQLite for local demo
+    
+    # Create tables locally for demo
+    Base.metadata.create_all(app.engine)
+    
+    # Seed a dummy customer
+    with app.Session() as s:
+        s.add(Customer(customer_id=101, name="John Doe", customer_code="CUST001"))
+        s.commit()
+
+    # Simulate Customer Input (Features matching Part 2 Data Lake schema)
+    customer_features = {
+        'age': 45,
+        'cholesterol': 260, # High cholesterol -> High Risk
+        'blood_pressure': 140,
+        'bmi': 28.5,
+        'smoking': 1 # Yes
+    }
+
+    # Run the Workflow
+    quote_result = app.generate_quote(customer_id=101, health_features=customer_features)
+    
+    print("\n--- Final Quote Output ---")
+    print(quote_result)
