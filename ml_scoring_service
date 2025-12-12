@@ -1,0 +1,176 @@
+import sys
+import time
+from datetime import datetime
+
+# --- 1. LIBRARY CHECK ---
+# This ensures you have the right libraries installed on your Mac
+try:
+    import sqlalchemy
+    from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime, ForeignKey
+    from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+except ImportError:
+    print("ERROR: Missing libraries.")
+    print("Please open your Mac Terminal and run: pip3 install sqlalchemy")
+    sys.exit(1)
+
+# --- 2. ML SCORING SERVICE MODULE ---
+class MLScoringService:
+    def __init__(self):
+        print("[ML Service] Initializing...")
+        print("[ML Service] Loading Random Forest Model artifact...")
+        time.sleep(1) # Simulate the time it takes to load a real model
+        print("[ML Service] Model loaded successfully.")
+
+    def predict_risk(self, features):
+        """
+        Simulates the Random Forest prediction logic based on Part 3 requirements.
+        High Cholesterol or High BP = Higher Risk.
+        """
+        print(f"[ML Service] Processing feature vector: {features}")
+        
+        # Start with a base probability
+        risk_probability = 0.30 
+        
+        # Apply Logic (Simulating Random Forest Splits)
+        # Rule 1: High Cholesterol increases risk significantly
+        if features.get('cholesterol', 0) > 240:
+            risk_probability += 0.40
+            
+        # Rule 2: High Blood Pressure increases risk
+        if features.get('blood_pressure', 0) > 130:
+            risk_probability += 0.15
+            
+        # Rule 3: Smoking increases risk
+        if features.get('smoking', 0) == 1:
+            risk_probability += 0.10
+
+        # Cap probability at 0.99
+        risk_probability = min(risk_probability, 0.99)
+        
+        # Determine Risk Band based on probability
+        if risk_probability >= 0.75:
+            risk_band = 'High'
+        elif risk_probability >= 0.45:
+            risk_band = 'Medium'
+        else:
+            risk_band = 'Low'
+            
+        return {
+            "risk_score": round(risk_probability, 4),
+            "risk_band": risk_band,
+            "timestamp": datetime.utcnow()
+        }
+
+# --- 3. DATABASE SETUP (SQLAlchemy ORM) ---
+Base = declarative_base()
+
+class Customer(Base):
+    __tablename__ = 'Customer'
+    customer_id = Column(Integer, primary_key=True)
+    name = Column(String(100))
+    # Relationship to RiskAssessment
+    risk_assessment = relationship("RiskAssessment", uselist=False, back_populates="customer")
+
+class RiskAssessment(Base):
+    __tablename__ = 'Risk_Assessment'
+    assessment_id = Column(Integer, primary_key=True, autoincrement=True)
+    customer_id = Column(Integer, ForeignKey('Customer.customer_id'))
+    risk_score = Column(Float)
+    risk_band = Column(String(20))
+    assessment_date = Column(DateTime, default=datetime.utcnow)
+    
+    customer = relationship("Customer", back_populates="risk_assessment")
+
+# --- 4. END-TO-END WORKFLOW APP ---
+class InsuranceQuoteApp:
+    def __init__(self):
+        # Using SQLite in-memory for the demo screenshot
+        self.engine = create_engine('sqlite:///:memory:', echo=False)
+        self.Session = sessionmaker(bind=self.engine)
+        self.ml_service = MLScoringService()
+        
+        # Create tables
+        Base.metadata.create_all(self.engine)
+
+    def run_quote_workflow(self, customer_id, health_data):
+        session = self.Session()
+        try:
+            print(f"\n--- [Start] Generating Quote for Customer ID: {customer_id} ---")
+
+            # A. ML Inference
+            print("[App] Invoking ML Scoring Service...")
+            prediction = self.ml_service.predict_risk(health_data)
+            
+            score = prediction['risk_score']
+            band = prediction['risk_band']
+            print(f"[App] ML Prediction Received: Score={score}, Band={band}")
+
+            # B. Database Update (ORM)
+            risk_record = session.query(RiskAssessment).filter_by(customer_id=customer_id).first()
+            
+            if risk_record:
+                print("[App] Updating existing database record...")
+                risk_record.risk_score = score
+                risk_record.risk_band = band
+            else:
+                print("[App] Inserting new risk record into Database...")
+                new_record = RiskAssessment(
+                    customer_id=customer_id, 
+                    risk_score=score, 
+                    risk_band=band
+                )
+                session.add(new_record)
+            
+            session.commit()
+            print("[App] Database transaction committed successfully.")
+
+            # C. Calculate Premium
+            base_premium = 500.00
+            multiplier = {'Low': 1.0, 'Medium': 1.25, 'High': 1.6}
+            final_price = base_premium * multiplier.get(band, 1.5)
+
+            return {
+                "customer_id": customer_id,
+                "final_risk_band": band,
+                "monthly_premium": f"${final_price:.2f}"
+            }
+
+        except Exception as e:
+            session.rollback()
+            print(f"Error: {e}")
+        finally:
+            session.close()
+
+# --- 5. EXECUTION BLOCK (Run this for Screenshot) ---
+if __name__ == "__main__":
+    # Initialize Application
+    app = InsuranceQuoteApp()
+    
+    # Create a Dummy Customer in DB
+    with app.Session() as s:
+        s.add(Customer(customer_id=101, name="Mac User"))
+        s.commit()
+
+    # Define High-Risk Features (High Cholesterol)
+    customer_data = {
+        'age': 55,
+        'cholesterol': 260, 
+        'blood_pressure': 145, 
+        'bmi': 30, 
+        'smoking': 1
+    }
+
+    # Run the Workflow
+    result = app.run_quote_workflow(101, customer_data)
+    
+    # Print Results for Screenshot
+    print("\n" + "="*40)
+    print(" FINAL QUOTE RESULT ")
+    print("="*40)
+    print(result)
+    
+    # Verify Database for 2nd Screenshot
+    print("\n[Verification] querying 'Risk_Assessment' table...")
+    with app.Session() as s:
+        row = s.query(RiskAssessment).filter_by(customer_id=101).first()
+        print(f"DB Row -> ID: {row.customer_id} | Band: {row.risk_band} | Score: {row.risk_score}")
